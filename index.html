@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>直線距離マップ</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ink:#1d1d1f;--bg:#fff;--acc:#d93a2b;--start:#1f5fbf;--sub:#5b5b60}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:16px/1.5 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;color:var(--ink)}
+#map{position:absolute;inset:0}
+.panel{position:absolute;z-index:1000;left:10px;right:10px;background:var(--bg);border-radius:14px;box-shadow:0 4px 18px rgba(0,0,0,.18);padding:10px 12px}
+#top{top:10px;display:flex;gap:8px}
+#top input{flex:1;font-size:16px;padding:10px 12px;border:1px solid #ccc;border-radius:10px;min-width:0}
+#bottom{bottom:16px;max-height:45vh;overflow:auto}
+#dist{font-size:30px;font-weight:700;color:var(--acc);line-height:1.2}
+#info{font-size:13px;color:var(--sub);margin:2px 0 8px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+button{font-size:15px;padding:10px 14px;min-height:44px;border:0;border-radius:10px;background:#eee;color:var(--ink);cursor:pointer}
+button.main{background:var(--acc);color:#fff}
+button.on{background:var(--start);color:#fff}
+.pin{width:28px;height:28px;border-radius:50%;background:var(--acc);color:#fff;font-weight:700;font-size:12px;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.pin.s{background:var(--start)}
+#hist{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
+#hist li{display:flex;justify-content:space-between;border-top:1px solid #eee;padding:6px 0;cursor:pointer}
+#hist b{color:var(--acc)}
+#mode{position:absolute;z-index:1000;right:10px;top:72px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<form id="top" class="panel">
+  <input id="q" type="search" placeholder="住所・地名を入れるとピンが立ちます">
+  <button class="main" type="submit">検索</button>
+</form>
+
+<div id="mode"><button id="layer" type="button">写真</button></div>
+
+<div id="bottom" class="panel">
+  <div id="dist">—</div>
+  <div id="info">まず地図をタップしてスタート地点を決めてください</div>
+  <div class="btns">
+    <button id="setStart" type="button">スタートを変更</button>
+    <button id="clearHist" type="button">履歴を消す</button>
+    <button id="here" type="button">現在地</button>
+  </div>
+  <ul id="hist"></ul>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+  const $=id=>document.getElementById(id);
+  const map=L.map('map',{zoomControl:false}).setView([34.75,137.92],13);
+  const attr='<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a>';
+  const std=L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',{maxZoom:18,attribution:attr}).addTo(map);
+  const photo=L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',{maxZoom:18,attribution:attr});
+  let isPhoto=false;
+  $('layer').onclick=e=>{
+    isPhoto=!isPhoto;
+    if(isPhoto){map.removeLayer(std);photo.addTo(map);e.target.textContent='地図';}
+    else{map.removeLayer(photo);std.addTo(map);e.target.textContent='写真';}
+  };
+
+  // 直線距離（ハバーサイン公式）
+  function meters(a,b){
+    const R=6371008.8,r=Math.PI/180;
+    const dLat=(b.lat-a.lat)*r,dLng=(b.lng-a.lng)*r;
+    const h=Math.sin(dLat/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLng/2)**2;
+    return 2*R*Math.asin(Math.sqrt(h));
+  }
+  const fmt=m=>m<1000?Math.round(m)+' m':(m/1000).toFixed(m<10000?2:1)+' km';
+  const icon=(t,s)=>L.divIcon({className:'',html:`<div class="pin${s?' s':''}">${t}</div>`,iconSize:[28,28],iconAnchor:[14,14]});
+
+  let start=null, startMarker=null, dest=null, destMarker=null, picking=false;
+  const hist=[];
+  const line=L.polyline([],{color:'#d93a2b',weight:4,dashArray:'8 6'}).addTo(map);
+
+  // スタート地点はブラウザに保存（次に開いても同じ場所から）
+  function saveStart(){try{localStorage.setItem('chokusenStart',JSON.stringify(start));}catch(e){}}
+  function loadStart(){try{return JSON.parse(localStorage.getItem('chokusenStart'));}catch(e){return null;}}
+
+  function setStart(ll){
+    start=L.latLng(ll.lat,ll.lng);
+    if(!startMarker){
+      startMarker=L.marker(start,{icon:icon('S',true),draggable:true}).addTo(map);
+      startMarker.on('drag',e=>{start=e.target.getLatLng();update();});
+      startMarker.on('dragend',saveStart);
+    }else startMarker.setLatLng(start);
+    saveStart();
+    picking=false; $('setStart').classList.remove('on');
+    update();
+  }
+  function setDest(ll){
+    dest=L.latLng(ll.lat,ll.lng);
+    if(!destMarker){
+      destMarker=L.marker(dest,{icon:icon('G'),draggable:true}).addTo(map);
+      destMarker.on('drag',e=>{dest=e.target.getLatLng();update();});
+    }else destMarker.setLatLng(dest);
+    hist.unshift({ll:dest,d:meters(start,dest)}); if(hist.length>10)hist.pop();
+    update();
+  }
+  function update(){
+    if(!start){$('dist').textContent='—';$('info').textContent='まず地図をタップしてスタート地点を決めてください';return;}
+    if(!dest){
+      line.setLatLngs([]);
+      $('dist').textContent='—';
+      $('info').textContent=picking?'新しいスタート地点をタップしてください':'目的地をタップすると、スタートからの直線距離が出ます';
+      return;
+    }
+    line.setLatLngs([start,dest]);
+    $('dist').textContent=fmt(meters(start,dest));
+    $('info').textContent=picking?'新しいスタート地点をタップしてください':'スタート(S)→目的地(G)の直線距離／別の場所をタップすると目的地が変わります';
+    // 履歴はスタートが動いたときも計算し直す
+    hist.forEach(h=>h.d=meters(start,h.ll));
+    $('hist').innerHTML=hist.slice(1).map((h,i)=>`<li data-i="${i+1}"><span>前の目的地 ${i+1}</span><b>${fmt(h.d)}</b></li>`).join('');
+  }
+
+  map.on('click',e=>{
+    if(!start||picking) setStart(e.latlng);
+    else setDest(e.latlng);
+  });
+  $('hist').onclick=e=>{
+    const li=e.target.closest('li'); if(!li)return;
+    const h=hist[+li.dataset.i]; map.panTo(h.ll); setDest(h.ll);
+  };
+  $('setStart').onclick=()=>{
+    picking=!picking; $('setStart').classList.toggle('on',picking); update();
+  };
+  $('clearHist').onclick=()=>{hist.length=0;$('hist').innerHTML='';};
+  $('here').onclick=()=>{
+    if(!navigator.geolocation){alert('現在地が使えません');return;}
+    navigator.geolocation.getCurrentPosition(
+      p=>map.setView([p.coords.latitude,p.coords.longitude],16),
+      ()=>alert('現在地を取得できませんでした（https のサイトで開くと使えます）'));
+  };
+  $('top').addEventListener('submit',async e=>{
+    e.preventDefault();
+    const q=$('q').value.trim(); if(!q)return;
+    try{
+      const r=await fetch('https://msearch.gsi.go.jp/address-search/AddressSearch?q='+encodeURIComponent(q));
+      const j=await r.json();
+      if(!j.length){alert('見つかりませんでした');return;}
+      const [lng,lat]=j[0].geometry.coordinates;
+      const ll=L.latLng(lat,lng), name=j[0].properties.title||q;
+      // 検索した場所に自動でピンを刺す
+      // ・スタート未設定 or「スタートを変更」中 → スタート(S)
+      // ・それ以外 → 目的地(G)
+      if(!start||picking){
+        setStart(ll);
+        map.setView(ll,15);
+        $('info').textContent=`スタート：${name}／次に目的地を検索するかタップしてください`;
+      }else{
+        setDest(ll);
+        map.fitBounds(L.latLngBounds([start,ll]),{padding:[60,60],maxZoom:16});
+        $('info').textContent=`目的地：${name}（スタートからの直線距離）`;
+      }
+      $('q').value=''; $('q').blur();
+    }catch(err){alert('検索できませんでした');}
+  });
+
+  const saved=loadStart();
+  if(saved){setStart(saved);map.setView(saved,14);}
+}
+</script>
+</body>
+</html>
