@@ -25,6 +25,8 @@ button.on{background:var(--start);color:#fff}
 #hist{margin:8px 0 0;padding:0;list-style:none;font-size:14px}
 #hist li{display:flex;justify-content:space-between;border-top:1px solid #eee;padding:6px 0;cursor:pointer}
 #hist b{color:var(--acc)}
+#cands{font-size:13px;color:var(--sub);margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#cands button{font-size:13px;min-height:36px;padding:6px 10px}
 #mode{position:absolute;z-index:1000;right:10px;top:72px}
 </style>
 </head>
@@ -46,6 +48,7 @@ button.on{background:var(--start);color:#fff}
     <button id="clearHist" type="button">履歴を消す</button>
     <button id="here" type="button">現在地</button>
   </div>
+  <div id="cands"></div>
   <ul id="hist"></ul>
 </div>
 
@@ -143,12 +146,25 @@ button.on{background:var(--start);color:#fff}
       const r=await fetch('https://msearch.gsi.go.jp/address-search/AddressSearch?q='+encodeURIComponent(q));
       const j=await r.json();
       if(!j.length){alert('見つかりませんでした');return;}
-      const [lng,lat]=j[0].geometry.coordinates;
-      const ll=L.latLng(lat,lng), name=j[0].properties.title||q;
+      // 同じ地名が複数あるときは、いま見ている地図の中心に近い順に並べる
+      const c=map.getCenter();
+      const list=j.slice(0,30).map(x=>({ll:L.latLng(x.geometry.coordinates[1],x.geometry.coordinates[0]),name:x.properties.title||q}))
+        .sort((a,b)=>meters(c,a.ll)-meters(c,b.ll));
+      const asStart=!start||picking;
+      place(list[0],asStart);
+      $('cands').innerHTML=list.length>1?'<div>ほかの候補：</div>'+list.slice(1,6).map((x,i)=>`<button type="button" data-i="${i+1}">${x.name.replace(/[&<>"']/g,'')}</button>`).join(''):'';
+      $('cands').onclick=ev=>{const b=ev.target.closest('button');if(!b)return;
+        if(!asStart)hist.shift();
+        place(list[+b.dataset.i],asStart);$('cands').innerHTML='';};
+      $('q').value=''; $('q').blur();
+    }catch(err){alert('検索できませんでした');}
+  });
+  function place(x,asStart){
+      const ll=x.ll, name=x.name;
       // 検索した場所に自動でピンを刺す
       // ・スタート未設定 or「スタートを変更」中 → スタート(S)
       // ・それ以外 → 目的地(G)
-      if(!start||picking){
+      if(asStart){
         setStart(ll);
         map.setView(ll,15);
         $('info').textContent=`スタート：${name}／次に目的地を検索するかタップしてください`;
@@ -157,9 +173,7 @@ button.on{background:var(--start);color:#fff}
         map.fitBounds(L.latLngBounds([start,ll]),{padding:[60,60],maxZoom:16});
         $('info').textContent=`目的地：${name}（スタートからの直線距離）`;
       }
-      $('q').value=''; $('q').blur();
-    }catch(err){alert('検索できませんでした');}
-  });
+  }
 
   const saved=loadStart();
   if(saved){setStart(saved);map.setView(saved,14);}
